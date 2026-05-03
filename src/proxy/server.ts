@@ -1932,6 +1932,54 @@ export function createProxyServer(config: Partial<ProxyConfig> = {}): ProxyServe
                 // Emit the final message_stop (we skipped all intermediate ones)
                 if (messageStartEmitted) {
                   safeEnqueue(encoder.encode(`event: message_stop\ndata: {"type":"message_stop"}\n\n`), "final_message_stop")
+                } else {
+                  // SDK's query() returned without yielding any stream_event.
+                  // No message_start was emitted, so the response body would
+                  // otherwise be zero bytes — clients see HTTP 200 with empty
+                  // text/event-stream and no signal to retry. Surface this as
+                  // a proper SSE message + error envelope so callers can
+                  // detect and retry. Common triggers: Claude subprocess
+                  // exited without writing to stdout, upstream Anthropic
+                  // returned an empty body, transient network error swallowed
+                  // by the SDK.
+                  const stderrDetail = stderrLines.join("\n").trim()
+                  const errorMessage = stderrDetail
+                    ? `Upstream returned no stream events. Subprocess stderr: ${stderrDetail}`
+                    : "Upstream returned no stream events. The Claude subprocess exited without producing output. Retry the request."
+                  safeEnqueue(encoder.encode(
+                    `event: message_start\ndata: ${JSON.stringify({
+                      type: "message_start",
+                      message: {
+                        id: `msg_${Date.now()}`,
+                        type: "message",
+                        role: "assistant",
+                        content: [],
+                        model,
+                        stop_reason: null,
+                        usage: { input_tokens: 0, output_tokens: 0 },
+                      },
+                    })}\n\n`
+                  ), "empty_response_message_start")
+                  safeEnqueue(encoder.encode(
+                    `event: message_delta\ndata: ${JSON.stringify({
+                      type: "message_delta",
+                      delta: { stop_reason: "end_turn", stop_sequence: null },
+                      usage: { output_tokens: 0 },
+                    })}\n\n`
+                  ), "empty_response_message_delta")
+                  safeEnqueue(encoder.encode(
+                    `event: error\ndata: ${JSON.stringify({
+                      type: "error",
+                      error: { type: "api_error", message: errorMessage },
+                    })}\n\n`
+                  ), "empty_response_error")
+                  safeEnqueue(encoder.encode(
+                    `event: message_stop\ndata: {"type":"message_stop"}\n\n`
+                  ), "empty_response_message_stop")
+                  claudeLog("response.empty_stream_surfaced", {
+                    model,
+                    stderrDetail: stderrDetail || null,
+                  })
                 }
 
                 try { controller.close() } catch {}
