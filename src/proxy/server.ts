@@ -1728,8 +1728,12 @@ export function createProxyServer(config: Partial<ProxyConfig> = {}): ProxyServe
                       const deltaUsage = (event as unknown as { usage?: TokenUsage }).usage
                       if (deltaUsage) lastUsage = { ...lastUsage, ...deltaUsage }
                       const stopReason = (event as any).delta?.stop_reason
-                      if (stopReason === "tool_use" && skipBlockIndices.size > 0) {
-                        // All tool_use blocks in this turn were MCP — skip this delta
+                      if (stopReason === "tool_use" && skipBlockIndices.size > 0 && streamedToolUseIds.size === 0) {
+                        // All tool_use blocks in this turn were internal MCP —
+                        // none reached the client — so skip the delta. If the
+                        // turn had ANY client-visible tool_use we MUST forward
+                        // it so the client knows to execute (otherwise the
+                        // tool_use blocks arrive with no terminating signal).
                         continue
                       }
                     }
